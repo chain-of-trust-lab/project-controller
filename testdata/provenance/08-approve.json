@@ -1,0 +1,46 @@
+{
+  "@context": [
+    "https://www.w3.org/2018/credentials/v1",
+    "https://chain-of-trust-lab.github.io/contexts/provenance/v1.jsonld"
+  ],
+  "id": "urn:uuid:1e814b14-079b-5065-a215-4413eef30242",
+  "type": [
+    "VerifiableCredential",
+    "ProvenanceCredential",
+    "ImageApprovedCredential"
+  ],
+  "issuer": "did:sov:LyT4sf2XNxvcquAKA2M2Db",
+  "issuanceDate": "2026-11-19T10:02:44Z",
+  "credentialSchema": {
+    "id": "https://chain-of-trust-lab.github.io/contexts/provenance/v1.schema.json",
+    "type": "JsonSchemaValidator2018"
+  },
+  "credentialSubject": {
+    "id": "urn:sha256:2a1ec909d4c852ba592b387e6dea0269f3840d9712816e2bcc8fa9c283198064",
+    "type": "DeployableImage",
+    "name": "ghcr.io/chain-of-trust-lab/rest-api:0.0.1-32f62178379e",
+    "digest": "sha256:2a1ec909d4c852ba592b387e6dea0269f3840d9712816e2bcc8fa9c283198064",
+    "step": "approve",
+    "decision": "Approved",
+    "environment": "Production",
+    "previousCredential": {
+      "id": "urn:uuid:014b942e-794b-5cb0-a146-e2acd219d176",
+      "credentialDigest": "sha256:9ca103f86bd6587409522d3df3fc72183f17e4d16a599d9b491ba588318f5212"
+    },
+    "pipelineRun": {
+      "id": "https://github.com/chain-of-trust-lab/rest-api/actions/runs/19482736105/attempts/1",
+      "repository": "https://github.com/chain-of-trust-lab/rest-api",
+      "workflow": ".github/workflows/pipeline.yml",
+      "workflowDigest": "sha256:210ceb8c3a3d9e1fbc7e9ce77bad7dc27ea92bacfe4dc484ff8ae74e14052218",
+      "runId": "19482736105",
+      "runAttempt": "1"
+    }
+  },
+  "proof": {
+    "type": "Ed25519Signature2018",
+    "verificationMethod": "did:sov:LyT4sf2XNxvcquAKA2M2Db#key-1",
+    "created": "2026-11-19T10:02:44+00:00",
+    "proofPurpose": "assertionMethod",
+    "jws": "eyJhbGciOiAiRWREU0EiLCAiYjY0IjogZmFsc2UsICJjcml0IjogWyJiNjQiXX0..Qz2iz_hb2Zk2eD8L-GjnO49gevC97Y0PJUOddQomC07DnPn5OoCbjNqzM6GkWfyh0Ldjb5my_2jfh255GLICDA"
+  }
+}

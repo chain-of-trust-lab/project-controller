@@ -1,0 +1,54 @@
+{
+  "@context": [
+    "https://www.w3.org/2018/credentials/v1",
+    "https://chain-of-trust-lab.github.io/contexts/provenance/v1.jsonld"
+  ],
+  "id": "urn:uuid:e7c4f4d3-79e0-58cf-920a-009cb9436424",
+  "type": [
+    "VerifiableCredential",
+    "ProvenanceCredential",
+    "PackageBuiltCredential"
+  ],
+  "issuer": "did:sov:29XjXQCyrW8KiqqWg4dAkV",
+  "issuanceDate": "2026-11-19T09:18:31Z",
+  "credentialSchema": {
+    "id": "https://chain-of-trust-lab.github.io/contexts/provenance/v1.schema.json",
+    "type": "JsonSchemaValidator2018"
+  },
+  "credentialSubject": {
+    "id": "urn:sha256:0517e61b0f0ac689d20a43ee05f6608c3977d3c20afa71b9969c465fcb0f0a13",
+    "type": "Package",
+    "name": "pkg:maven/com.github.chain-of-trust-lab/rest-api@0.0.1-32f62178379e",
+    "digest": "sha256:0517e61b0f0ac689d20a43ee05f6608c3977d3c20afa71b9969c465fcb0f0a13",
+    "step": "build-package",
+    "inputs": [
+      {
+        "id": "urn:git:sha1:32f62178379ee28d915fbbeaa0e2ed2e8cfc4a91",
+        "type": "SourceRevision",
+        "name": "https://github.com/chain-of-trust-lab/rest-api",
+        "digest": "sha1:32f62178379ee28d915fbbeaa0e2ed2e8cfc4a91"
+      }
+    ],
+    "sbomDigest": "sha256:451637781729039884e3770dfc8fa20aab79d984426fc3780238e011c74c3d33",
+    "reportDigest": "sha256:ebb4fa6695d0afb5255f0d302737e4d17adfe746fc6a2a5e9d61d52deeb2e5fc",
+    "previousCredential": {
+      "id": "urn:uuid:ece6f7e2-4ed3-5a2b-b306-ceeb4d3b3b88",
+      "credentialDigest": "sha256:87368596cd57ec18fead81c39b0199d10a8e83bd7a1e284d182c7d9240e99be1"
+    },
+    "pipelineRun": {
+      "id": "https://github.com/chain-of-trust-lab/rest-api/actions/runs/19482736105/attempts/1",
+      "repository": "https://github.com/chain-of-trust-lab/rest-api",
+      "workflow": ".github/workflows/pipeline.yml",
+      "workflowDigest": "sha256:210ceb8c3a3d9e1fbc7e9ce77bad7dc27ea92bacfe4dc484ff8ae74e14052218",
+      "runId": "19482736105",
+      "runAttempt": "1"
+    }
+  },
+  "proof": {
+    "type": "Ed25519Signature2018",
+    "verificationMethod": "did:sov:29XjXQCyrW8KiqqWg4dAkV#key-1",
+    "created": "2026-11-19T09:18:31+00:00",
+    "proofPurpose": "assertionMethod",
+    "jws": "eyJhbGciOiAiRWREU0EiLCAiYjY0IjogZmFsc2UsICJjcml0IjogWyJiNjQiXX0..5q2psL27cLnKzE25zlQEZCLhg1cpkhtfCpDUs4eb8EqYapYn1_diPBcbO6ViaFPD2DPNGfDN7ZckwIK-0ZyqAA"
+  }
+}

@@ -1,0 +1,35 @@
+name: Release
+
+# a release is made by pushing a tag by hand: git tag v0.1.0 && git push origin v0.1.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+# GitHub-hosted runners only, as in test.yml
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      BINARY: project-controller-linux-amd64
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./... && go test ./...
+
+      # a static binary with no build paths or build id, so the same tag always gives the same bytes
+      - name: Build
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -buildid= -X main.version=$TAG" -o "$BINARY" .
+          sha256sum "$BINARY" | tee "$BINARY.sha256"
+
+      - name: Publish the release
+        run: gh release create "$TAG" "$BINARY" "$BINARY.sha256" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "sha256: $(cut -d' ' -f1 "$BINARY.sha256")"
