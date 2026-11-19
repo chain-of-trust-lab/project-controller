@@ -32,4 +32,6 @@ jobs:
           sha256sum "$BINARY" | tee "$BINARY.sha256"
 
       - name: Publish the release
-        run: gh release create "$TAG" "$BINARY" "$BINARY.sha256" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "sha256: $(cut -d' ' -f1 "$BINARY.sha256")"
+        run: |
+          gh release create "$TAG" "$BINARY" "$BINARY.sha256" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+            --notes "sha256: $(cut -d' ' -f1 "$BINARY.sha256")"
