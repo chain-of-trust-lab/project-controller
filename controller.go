@@ -18,6 +18,7 @@ const (
 	roleURI          = contextBase + "/role/v1#" + roleType
 	runPath          = "$.credentialSubject.pipelineRun.id"
 	custodianRole    = "ReleaseCustodian"
+	proofType        = "Ed25519Signature2018" // the proof type of the role credentials the bootstrap issues
 )
 
 // controller is the project agent's controller. It holds no state of its own: every pass reads the wallet and the
@@ -168,7 +169,7 @@ func (c *controller) registerRoles(ctx context.Context, w *wallet, connections [
 		if slices.ContainsFunc(w.roles, func(r role) bool { return r.holder == sender }) {
 			continue
 		}
-		if err := c.agent.requestPresentation(ctx, conn.ID, roleRequest()); err != nil {
+		if err := c.agent.requestPresentation(ctx, conn.ID, c.roleRequest()); err != nil {
 			return err
 		}
 		c.log.Info("asked for a role credential", "agent", sender)
@@ -176,14 +177,24 @@ func (c *controller) registerRoles(ctx context.Context, w *wallet, connections [
 	return nil
 }
 
-func roleRequest() map[string]any {
+// roleRequest asks for a role credential from the organization, in a presentation signed with Ed25519Signature2018.
+// ACA-Py 1.6.2 fails with a 500 on an input descriptor without constraints.fields, so the issuer field is also what
+// makes the request answerable.
+func (c *controller) roleRequest() map[string]any {
 	return map[string]any{
 		"options": map[string]any{"challenge": newID(), "domain": "project-controller"},
 		"presentation_definition": map[string]any{
-			"id": newID(),
+			"id":     newID(),
+			"format": map[string]any{"ldp_vp": map[string]any{"proof_type": []any{proofType}}},
 			"input_descriptors": []any{map[string]any{
 				"id":     "role",
 				"schema": []any{map[string]any{"uri": roleURI}},
+				"constraints": map[string]any{
+					"fields": []any{map[string]any{
+						"path":   []any{"$.issuer"},
+						"filter": map[string]any{"type": "string", "const": c.organization},
+					}},
+				},
 			}},
 		},
 	}
@@ -262,6 +273,11 @@ func (c *controller) decideOffers(ctx context.Context, w *wallet, senders map[st
 	if err != nil {
 		return err
 	}
+	// earlier steps first, whatever order ACA-Py lists them in: an accepted step makes its run busy, so a later step
+	// offered in the same pass waits for it instead of being rejected for a missing link
+	slices.SortStableFunc(offers, func(a, b credentialExchange) int {
+		return stepPosition(provenanceOffer(a)) - stepPosition(provenanceOffer(b))
+	})
 	for _, exchange := range offers {
 		offered := provenanceOffer(exchange)
 		if offered == nil {
@@ -287,6 +303,24 @@ func (c *controller) decideOffers(ctx context.Context, w *wallet, senders map[st
 }
 
 // provenanceOffer is the offered provenance credential, or nil if the exchange offers anything else
+// stepPosition is a credential's place in the run order (0 for the commit); anything else sorts last
+func stepPosition(vc *credential) int {
+	if vc == nil {
+		return len(steps)
+	}
+	position := 0
+	for t := vc.stepType(); ; position++ {
+		s, ok := steps[t]
+		if !ok || position >= len(steps) {
+			return len(steps)
+		}
+		if s.follows == "" {
+			return position
+		}
+		t = s.follows
+	}
+}
+
 func provenanceOffer(exchange credentialExchange) *credential {
 	if exchange.ByFormat.Offer.LDProof == nil {
 		return nil
@@ -393,6 +427,10 @@ func (c *controller) presentation(w *wallet, exchange presentationExchange, veri
 // type and whose field filter names the run, and optionally a descriptor "roles" for the issuers' role credentials
 func parseRequest(definition presentationDefinition) (requested, run string, wantsRoles bool, err error) {
 	for _, descriptor := range definition.Descriptors {
+		// the project's ACA-Py 1.6.2 fails with a 500 answering such a descriptor, so it is refused here instead
+		if len(descriptor.Constraints.Fields) == 0 {
+			return "", "", false, fmt.Errorf("the input descriptor %q has no constraints.fields", descriptor.ID)
+		}
 		switch descriptor.ID {
 		case "provenance":
 			if len(descriptor.Schema) != 1 || !strings.HasPrefix(descriptor.Schema[0].URI, provenancePrefix) {

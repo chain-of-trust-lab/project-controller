@@ -218,3 +218,19 @@ func TestDisclose(t *testing.T) {
 		})
 	}
 }
+
+func TestStepPositionFollowsTheRunOrder(t *testing.T) {
+	position := func(t string) int { return stepPosition(&credential{Types: []string{"VerifiableCredential", t}}) }
+	if got := position("SourceCommittedCredential"); got != 0 {
+		t.Errorf("SourceCommittedCredential at %d, want 0", got)
+	}
+	if got := position("ImageDeployedCredential"); got != len(steps)-1 {
+		t.Errorf("ImageDeployedCredential at %d, want %d", got, len(steps)-1)
+	}
+	if got := position("SomethingElse"); got != len(steps) {
+		t.Errorf("an unknown type at %d, want %d", got, len(steps))
+	}
+	if got := stepPosition(nil); got != len(steps) {
+		t.Errorf("no credential at %d, want %d", got, len(steps))
+	}
+}

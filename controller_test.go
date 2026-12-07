@@ -99,6 +99,10 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(map[string]any{"results": results})
 	case path == "/present-proof-2.0/send-request":
+		if err := answerable(body); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		id := f.id("verifier")
 		f.presentations[id] = &fakePresentation{presentationExchange: presentationExchange{ID: id, ConnectionID: body["connection_id"].(string), State: "request-sent"}, role: "verifier", sent: body}
 		reply(map[string]any{})
@@ -209,7 +213,7 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 	early := offerFrom("build", chain[1]) // arrives before the commit is stored: waits, then is accepted
 	settle(t, c)
 	if agent.credentials[early].State != "offer-received" {
-		t.Fatalf("the package offer was decided before the commit was stored: %s", agent.credentials[early].State)
+		t.Fatalf("the package offer was decided before the commit was stored: %s (report: %q)", agent.credentials[early].State, agent.reports[early])
 	}
 	issue(commit)
 	issue(early)
@@ -226,7 +230,8 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 		definition := `{"input_descriptors":[
 			{"id":"provenance","schema":[{"uri":"` + provenancePrefix + requested + `"}],
 			 "constraints":{"fields":[{"path":["` + runPath + `"],"filter":{"const":"` + chain[0].run() + `"}}]}},
-			{"id":"roles","schema":[{"uri":"` + roleURI + `"}]}]}`
+			{"id":"roles","schema":[{"uri":"` + roleURI + `"}],
+			 "constraints":{"fields":[{"path":["$.credentialSubject.role"],"filter":{"type":"string"}}]}}]}`
 		p.ByFormat.Request.DIF = &difRequest{}
 		_ = json.Unmarshal([]byte(definition), &p.ByFormat.Request.DIF.Definition)
 		agent.presentations[id] = p
@@ -269,5 +274,55 @@ func TestSenderIsTheOtherAgentsDidSovDID(t *testing.T) {
 				t.Fatalf("sender() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// answerable fails a DIF request the other agent's ACA-Py 1.6.2 could not answer: it fails with a 500 when an input
+// descriptor has no constraints.fields
+func answerable(body map[string]any) error {
+	var request struct {
+		PresentationRequest struct {
+			DIF struct {
+				Definition presentationDefinition `json:"presentation_definition"`
+			} `json:"dif"`
+		} `json:"presentation_request"`
+	}
+	data, _ := json.Marshal(body)
+	if err := json.Unmarshal(data, &request); err != nil {
+		return err
+	}
+	descriptors := request.PresentationRequest.DIF.Definition.Descriptors
+	if len(descriptors) == 0 {
+		return errors.New("no input descriptors")
+	}
+	for _, d := range descriptors {
+		if len(d.Constraints.Fields) == 0 {
+			return errors.New("AttributeError: 'NoneType' object has no attribute 'limit_disclosure'")
+		}
+	}
+	return nil
+}
+
+func TestTheRoleRequestAsksForARoleFromTheOrganization(t *testing.T) {
+	c := testController(t)
+	request := c.roleRequest()
+	if err := answerable(map[string]any{"presentation_request": map[string]any{"dif": request}}); err != nil {
+		t.Fatalf("ACA-Py could not answer the role request: %v", err)
+	}
+	data, _ := json.Marshal(request)
+	for _, want := range []string{`"proof_type":["Ed25519Signature2018"]`, `"path":["$.issuer"]`, `"const":"` + c.organization + `"`, roleURI} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the role request lacks %s: %s", want, data)
+		}
+	}
+}
+
+func TestARequestWithoutConstraintsIsRefused(t *testing.T) {
+	var definition presentationDefinition
+	if err := json.Unmarshal([]byte(`{"input_descriptors":[{"id":"roles","schema":[{"uri":"`+roleURI+`"}]}]}`), &definition); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := parseRequest(definition); err == nil || !strings.Contains(err.Error(), "constraints.fields") {
+		t.Fatalf("parseRequest() error = %v, want one about constraints.fields", err)
 	}
 }

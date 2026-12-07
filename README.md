@@ -67,14 +67,20 @@ A verifier sends a present-proof v2 DIF request with these input descriptors:
           "filter": {"const": "https://github.com/<owner>/<repo>/actions/runs/<runId>/attempts/<runAttempt>"}
         }]}
       },
-      {"id": "roles", "schema": [{"uri": "https://chain-of-trust-lab.github.io/contexts/role/v1#RoleCredential"}]}
+      {
+        "id": "roles",
+        "schema": [{"uri": "https://chain-of-trust-lab.github.io/contexts/role/v1#RoleCredential"}],
+        "constraints": {"fields": [{"path": ["$.credentialSubject.role"], "filter": {"type": "string"}}]}
+      }
     ]
   }
 }
 ```
 
 The `provenance` descriptor names the expected type (the deploy gate names `ProvenanceCredential`) and the run. The
-`roles` descriptor is optional.
+`roles` descriptor is optional. Every descriptor needs `constraints.fields`: ACA-Py 1.6.2 fails with a 500 when it
+answers a descriptor without them, so the controller refuses such a request with a problem report. For the same reason,
+its own role request names the organization in a `$.issuer` field.
 
 ## Configuration
 
