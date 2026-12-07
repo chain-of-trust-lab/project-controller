@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -75,21 +76,30 @@ func (a *acapy) publicDID(ctx context.Context) (string, error) {
 type connection struct {
 	ID             string `json:"connection_id"`
 	State          string `json:"state"`
+	TheirDID       string `json:"their_did"`
 	TheirPublicDID string `json:"their_public_did"`
 	CreatedAt      string `json:"created_at"`
 }
 
 func (c connection) active() bool { return c.State == "active" || c.State == "completed" }
 
-// sender is the public DID of the agent on the other side of a connection, or "" if it did not connect with one
+// sender is the did:sov DID of the agent on the other side of a connection, or "" if it did not connect with one.
+//
+// ACA-Py sets their_public_did only on the side that requested the connection. When an agent connects to the
+// project's public DID with its own public DID, the project's record holds that DID in their_did instead. A peer DID
+// there gives "". A role is registered only from a presentation signed by this DID, see registerRole.
 func (c connection) sender() string {
-	if c.TheirPublicDID == "" {
+	did := c.TheirPublicDID
+	if did == "" {
+		did = c.TheirDID
+	}
+	if did != "" && !strings.HasPrefix(did, "did:") {
+		did = "did:sov:" + did
+	}
+	if !didPattern.MatchString(did) {
 		return ""
 	}
-	if len(c.TheirPublicDID) > 8 && c.TheirPublicDID[:8] == "did:sov:" {
-		return c.TheirPublicDID
-	}
-	return "did:sov:" + c.TheirPublicDID
+	return did
 }
 
 func (a *acapy) connections(ctx context.Context) ([]connection, error) {

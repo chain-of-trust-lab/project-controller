@@ -144,12 +144,14 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 	roles := load(t, "testdata/role/*.json") // maintainer, approver, build, test, deliver, deploy, project
 	chain := load(t, "testdata/provenance/*.json")
 	maintainer, build, tester, project := roles[0].Subject.ID, roles[2].Subject.ID, roles[3].Subject.ID, roles[6].Subject.ID
-	intruder := "did:sov:IntruderDid11111111111"
+	intruder := "did:sov:XntruderDid22222222222"
 
 	agent := newFakeAgent(project)
 	agent.wallet = []storedCredential{{RecordID: "record-project-role", Value: roles[6].raw}}
 	for name, did := range map[string]string{"organization": organization, "maintainer": maintainer, "build": build, "test": tester, "intruder": intruder} {
-		agent.connections[name] = connection{ID: name, State: "active", TheirPublicDID: did}
+		// as ACA-Py records a connection the other agent requested to the project's public DID: their_public_did empty,
+		// their_did the bare ID of the other agent's public DID
+		agent.connections[name] = connection{ID: name, State: "active", TheirDID: strings.TrimPrefix(did, "did:sov:")}
 	}
 	server := httptest.NewServer(agent)
 	defer server.Close()
@@ -244,5 +246,28 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 	}
 	if reason := agent.reports[denied]; !strings.Contains(reason, "may not receive") {
 		t.Fatalf("the builder was not refused: %q", reason)
+	}
+}
+
+func TestSenderIsTheOtherAgentsDidSovDID(t *testing.T) {
+	const id = "Mnt4inerDid22222222222"
+	for _, tc := range []struct {
+		name string
+		conn connection
+		want string
+	}{
+		{"their_did of a connection the other agent requested", connection{TheirDID: id}, "did:sov:" + id},
+		{"their_did already qualified", connection{TheirDID: "did:sov:" + id}, "did:sov:" + id},
+		{"their_public_did of a connection the project requested", connection{TheirPublicDID: id, TheirDID: "did:peer:4zQm"}, "did:sov:" + id},
+		{"a peer DID", connection{TheirDID: "did:peer:2.Ez6LS"}, ""},
+		{"a DID of another method", connection{TheirDID: "did:web:example.org"}, ""},
+		{"no DID", connection{}, ""},
+		{"not a DID", connection{TheirDID: "not-a-did"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.conn.sender(); got != tc.want {
+				t.Fatalf("sender() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
