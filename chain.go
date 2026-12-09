@@ -13,22 +13,19 @@ const (
 	roleType       = "RoleCredential"
 )
 
-// step is one provenance credential type: the role its issuer must hold, the type it follows in a run and the type of
-// its subject artifact. A build step names the artifact it was built from in inputs.
 type step struct {
-	role     string
-	follows  string
-	artifact string
-	build    bool
+	role       string
+	follows    string
+	artifact   string
+	namesInput bool
 }
 
-// the run order of provenance/v1, from the commit to the deployment
 var steps = map[string]step{
 	"SourceCommittedCredential":  {role: "AuthorizedMaintainer", artifact: "SourceRevision"},
-	"PackageBuiltCredential":     {role: "Builder", follows: "SourceCommittedCredential", artifact: "Package", build: true},
+	"PackageBuiltCredential":     {role: "Builder", follows: "SourceCommittedCredential", artifact: "Package", namesInput: true},
 	"PackageTestedCredential":    {role: "Tester", follows: "PackageBuiltCredential", artifact: "Package"},
 	"PackagePublishedCredential": {role: "Publisher", follows: "PackageTestedCredential", artifact: "Package"},
-	"ImageBuiltCredential":       {role: "Builder", follows: "PackagePublishedCredential", artifact: "DeployableImage", build: true},
+	"ImageBuiltCredential":       {role: "Builder", follows: "PackagePublishedCredential", artifact: "DeployableImage", namesInput: true},
 	"ImageTestedCredential":      {role: "Tester", follows: "ImageBuiltCredential", artifact: "DeployableImage"},
 	"ImagePublishedCredential":   {role: "Publisher", follows: "ImageTestedCredential", artifact: "DeployableImage"},
 	"ImageApprovedCredential":    {role: "ReleaseApprover", follows: "ImagePublishedCredential", artifact: "DeployableImage"},
@@ -56,8 +53,6 @@ type link struct {
 	CredentialDigest string `json:"credentialDigest"`
 }
 
-// credential is a signed or offered W3C credential, provenance or role. raw keeps it byte for byte, for digests and
-// for storing.
 type credential struct {
 	raw          json.RawMessage
 	ID           string
@@ -101,16 +96,8 @@ func parseCredential(raw json.RawMessage) (*credential, error) {
 	if err := json.Unmarshal(doc.Subject, &c.Subject); err != nil {
 		return nil, fmt.Errorf("credentialSubject: %w", err)
 	}
-	// a subject type may come back from JSON-LD processing as a one-item list
-	var subjectType struct {
-		Type json.RawMessage `json:"type"`
-	}
-	if json.Unmarshal(doc.Subject, &subjectType) == nil && len(subjectType.Type) > 0 {
-		types, err := oneOrMany(subjectType.Type)
-		if err != nil || len(types) != 1 {
-			return nil, errors.New("credentialSubject.type must be one value")
-		}
-		c.Subject.Type = types[0]
+	if c.Subject.Type, err = singleSubjectType(doc.Subject, c.Subject.Type); err != nil {
+		return nil, err
 	}
 	if len(doc.Proof) > 0 {
 		_ = json.Unmarshal(doc.Proof, &c.Proof)
@@ -118,7 +105,20 @@ func parseCredential(raw json.RawMessage) (*credential, error) {
 	return c, nil
 }
 
-// a JSON-LD value can be one string or a list of strings
+func singleSubjectType(subject json.RawMessage, fallback string) (string, error) {
+	var subjectType struct {
+		Type json.RawMessage `json:"type"`
+	}
+	if json.Unmarshal(subject, &subjectType) != nil || len(subjectType.Type) == 0 {
+		return fallback, nil
+	}
+	types, err := oneOrMany(subjectType.Type)
+	if err != nil || len(types) != 1 {
+		return "", errors.New("credentialSubject.type must be one value")
+	}
+	return types[0], nil
+}
+
 func oneOrMany(raw json.RawMessage) ([]string, error) {
 	var one string
 	if json.Unmarshal(raw, &one) == nil {
@@ -131,7 +131,6 @@ func oneOrMany(raw json.RawMessage) ([]string, error) {
 	return many, nil
 }
 
-// an issuer is a DID string or an object with an id
 func idOf(raw json.RawMessage) (string, error) {
 	var id string
 	if json.Unmarshal(raw, &id) == nil {
@@ -148,7 +147,6 @@ func idOf(raw json.RawMessage) (string, error) {
 
 func (c *credential) is(t string) bool { return slices.Contains(c.Types, t) }
 
-// stepType is the credential's provenance step type, or "" if it has none or more than one
 func (c *credential) stepType() string {
 	found := ""
 	for _, t := range c.Types {
@@ -169,8 +167,6 @@ func (c *credential) run() string {
 	return c.Subject.PipelineRun.ID
 }
 
-// orderChain orders one run's credentials from the first (no previousCredential) along their links. Credentials of a
-// run that do not form one unbroken line are an error: the controller never stores a fork.
 func orderChain(run []*credential) ([]*credential, error) {
 	next := map[string]*credential{}
 	var first *credential
@@ -203,8 +199,6 @@ func orderChain(run []*credential) ([]*credential, error) {
 	return ordered, nil
 }
 
-// checkNext decides whether an offered provenance credential may extend its run's chain (ordered, possibly empty):
-// step order, the link to the run's last credential and the artifacts it names.
 func checkNext(chain []*credential, offered *credential) error {
 	t := offered.stepType()
 	rule, ok := steps[t]
@@ -247,8 +241,7 @@ func checkNext(chain []*credential, offered *credential) error {
 	if offered.IssuanceDate < last.IssuanceDate {
 		return errors.New("issued before the run's last credential")
 	}
-	if rule.build {
-		// a build names what it was built from: the commit for a package, the published package for an image
+	if rule.namesInput {
 		if len(offered.Subject.Inputs) != 1 || offered.Subject.Inputs[0] != last.Subject.artifact {
 			return fmt.Errorf("inputs must be exactly the %s's %s", last.stepType(), last.Subject.Type)
 		}
@@ -261,7 +254,6 @@ func checkNext(chain []*credential, offered *credential) error {
 	return nil
 }
 
-// role is a registered role credential: the organization granted holder this role for a repository
 type role struct {
 	holder     string
 	role       string

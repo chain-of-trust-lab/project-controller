@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// fakeAgent is the part of the project agent's admin API the controller uses, with the other agents' side of each
-// exchange played by the test
 type fakeAgent struct {
 	mu            sync.Mutex
 	self          string
@@ -20,14 +18,14 @@ type fakeAgent struct {
 	wallet        []storedCredential
 	credentials   map[string]*credentialExchange
 	presentations map[string]*fakePresentation
-	reports       map[string]string // exchange id -> problem report
+	reports       map[string]string
 	next          int
 }
 
 type fakePresentation struct {
 	presentationExchange
 	role string
-	sent map[string]any // what the controller sent: request or send-presentation body
+	sent map[string]any
 }
 
 func newFakeAgent(self string) *fakeAgent {
@@ -128,7 +126,6 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// settle runs passes until nothing changes any more, as the main loop does
 func settle(t *testing.T, c *controller) {
 	t.Helper()
 	for range 50 {
@@ -145,13 +142,13 @@ func settle(t *testing.T, c *controller) {
 }
 
 func TestTheControllerAgainstAFakeAgent(t *testing.T) {
-	roles := load(t, "testdata/role/*.json") // maintainer, approver, build, test, deliver, deploy, project
+	maintainerRole, builderRole, testerRole, custodian := roleCredential(t, "AuthorizedMaintainer"), roleCredential(t, "Builder"), roleCredential(t, "Tester"), roleCredential(t, custodianRole)
 	chain := load(t, "testdata/provenance/*.json")
-	maintainer, build, tester, project := roles[0].Subject.ID, roles[2].Subject.ID, roles[3].Subject.ID, roles[6].Subject.ID
+	maintainer, build, tester, project := maintainerRole.Subject.ID, builderRole.Subject.ID, testerRole.Subject.ID, custodian.Subject.ID
 	intruder := "did:sov:XntruderDid22222222222"
 
 	agent := newFakeAgent(project)
-	agent.wallet = []storedCredential{{RecordID: "record-project-role", Value: roles[6].raw}}
+	agent.wallet = []storedCredential{{RecordID: "record-project-role", Value: custodian.raw}}
 	for name, did := range map[string]string{"organization": organization, "maintainer": maintainer, "build": build, "test": tester, "intruder": intruder} {
 		// as ACA-Py records a connection the other agent requested to the project's public DID: their_public_did empty,
 		// their_did the bare ID of the other agent's public DID
@@ -162,7 +159,6 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 	c := testController(t)
 	c.agent = newACAPy(server.URL, "admin-key")
 
-	// 1. the controller asks every agent but the organization for its role
 	settle(t, c)
 	asked := map[string]string{}
 	for id, p := range agent.presentations {
@@ -172,16 +168,15 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 		t.Fatalf("role requests sent to %v", asked)
 	}
 
-	// 2. the agents present, each signing with its own DID; the intruder presents the build agent's role
 	present := func(connection string, role *credential, signer string) {
 		p := agent.presentations[asked[connection]]
 		vp, _ := json.Marshal(map[string]any{"verifiableCredential": []json.RawMessage{role.raw}, "proof": map[string]any{"verificationMethod": signer + "#key-1"}})
 		p.State, p.ByFormat.Presentation.DIF = "presentation-received", vp
 	}
-	present("maintainer", roles[0], maintainer)
-	present("build", roles[2], build)
-	present("test", roles[3], tester)
-	present("intruder", roles[2], intruder)
+	present("maintainer", maintainerRole, maintainer)
+	present("build", builderRole, build)
+	present("test", testerRole, tester)
+	present("intruder", builderRole, intruder)
 	settle(t, c)
 	if reason := agent.reports[asked["intruder"]]; !strings.Contains(reason, "not a role credential") {
 		t.Fatalf("the intruder's presentation was not refused: %q", reason)
@@ -190,7 +185,6 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 		t.Fatalf("the wallet holds %d credentials, want the project's and 3 registered roles", len(agent.wallet))
 	}
 
-	// 3. offers: accepted, then stored once the issuer sent the signed credential; a wrong sender is rejected
 	offerFrom := func(connection string, vc *credential) string {
 		id := agent.id("offer")
 		e := &credentialExchange{ID: id, ConnectionID: connection, State: "offer-received"}
@@ -210,20 +204,19 @@ func TestTheControllerAgainstAFakeAgent(t *testing.T) {
 		settle(t, c)
 	}
 	commit := offerFrom("maintainer", chain[0])
-	early := offerFrom("build", chain[1]) // arrives before the commit is stored: waits, then is accepted
+	early := offerFrom("build", chain[1])
 	settle(t, c)
 	if agent.credentials[early].State != "offer-received" {
 		t.Fatalf("the package offer was decided before the commit was stored: %s (report: %q)", agent.credentials[early].State, agent.reports[early])
 	}
 	issue(commit)
 	issue(early)
-	wrong := offerFrom("build", chain[2]) // a PackageTested credential from the build agent
+	wrong := offerFrom("build", chain[2])
 	settle(t, c)
 	if reason := agent.reports[wrong]; !strings.Contains(reason, "not the agent that sent it") {
 		t.Fatalf("the wrong sender was not rejected: %q", reason)
 	}
 
-	// 4. presentations: the tester gets the package build and the builder's role; the builder may not
 	request := func(connection, requested string) string {
 		id := agent.id("prover")
 		p := &fakePresentation{presentationExchange: presentationExchange{ID: id, ConnectionID: connection, State: "request-received"}, role: "prover"}
@@ -310,7 +303,7 @@ func TestTheRoleRequestAsksForARoleFromTheOrganization(t *testing.T) {
 		t.Fatalf("ACA-Py could not answer the role request: %v", err)
 	}
 	data, _ := json.Marshal(request)
-	for _, want := range []string{`"proof_type":["Ed25519Signature2018"]`, `"path":["$.issuer"]`, `"const":"` + c.organization + `"`, roleURI} {
+	for _, want := range []string{`"proof_type":["Ed25519Signature2018"]`, `"path":["$.issuer"]`, `"const":"` + c.trustAnchor + `"`, roleURI} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("the role request lacks %s: %s", want, data)
 		}

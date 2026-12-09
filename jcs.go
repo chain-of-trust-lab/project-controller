@@ -11,8 +11,6 @@ import (
 	"unicode/utf16"
 )
 
-// credentialDigest is "sha256:" + the sha256 of the RFC 8785 (JCS) canonical JSON of a signed credential, as
-// previousCredential.credentialDigest requires.
 func credentialDigest(credential json.RawMessage) (string, error) {
 	canonical, err := canonicalJSON(credential)
 	if err != nil {
@@ -23,8 +21,7 @@ func credentialDigest(credential json.RawMessage) (string, error) {
 }
 
 // canonicalJSON serializes JSON the RFC 8785 way: no whitespace, object keys sorted by their UTF-16 code units, and
-// strings escaped like ECMAScript's JSON.stringify. Credentials hold no fractional numbers, so only integers are
-// accepted; anything else is an error rather than a wrong digest.
+// strings escaped like ECMAScript's JSON.stringify.
 func canonicalJSON(data []byte) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()

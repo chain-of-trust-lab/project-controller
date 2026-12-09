@@ -1,6 +1,5 @@
 name: Release
 
-# a release is made by pushing a tag by hand: git tag v0.1.0 && git push origin v0.1.0
 on:
   push:
     tags: ["v*"]
@@ -8,7 +7,6 @@ on:
 permissions:
   contents: write
 
-# GitHub-hosted runners only, as in test.yml
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -25,7 +23,6 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./... && go test ./...
 
-      # a static binary with no build paths or build id, so the same tag always gives the same bytes
       - name: Build
         run: |
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -buildid= -X main.version=$TAG" -o "$BINARY" .

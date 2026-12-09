@@ -8,8 +8,6 @@ on:
 permissions:
   contents: read
 
-# GitHub-hosted runners only: this repository is public, and the self-hosted runners of rest-api must never run a
-# fork's code
 jobs:
   test:
     runs-on: ubuntu-latest

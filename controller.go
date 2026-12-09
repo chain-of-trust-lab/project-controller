@@ -18,28 +18,23 @@ const (
 	roleURI          = contextBase + "/role/v1#" + roleType
 	runPath          = "$.credentialSubject.pipelineRun.id"
 	custodianRole    = "ReleaseCustodian"
-	proofType        = "Ed25519Signature2018" // the proof type of the role credentials the bootstrap issues
+	roleProofType    = "Ed25519Signature2018"
 )
 
-// controller is the project agent's controller. It holds no state of its own: every pass reads the wallet and the
-// exchange records again, so a missed webhook or a restart loses nothing. Passes never run at the same time.
-//
-// errChanged ends a pass early after it changed the wallet; the caller starts a new one at once.
 var errChanged = errors.New("the wallet changed")
 
 type controller struct {
-	agent        *acapy
-	schema       *jsonschema.Schema
-	organization string // the trust anchor: role credentials count only if this DID issued them
-	self         string
-	log          *slog.Logger
+	agent       *acapy
+	schema      *jsonschema.Schema
+	trustAnchor string
+	self        string
+	log         *slog.Logger
 }
 
-// wallet is what the project agent holds: registered role credentials and the provenance credentials of every run
 type wallet struct {
 	roles      []role
 	provenance []*credential
-	records    map[*credential]string // W3C record id, to name credentials in a presentation
+	recordIDs  map[*credential]string
 }
 
 func (c *controller) readWallet(ctx context.Context) (*wallet, error) {
@@ -47,16 +42,16 @@ func (c *controller) readWallet(ctx context.Context) (*wallet, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &wallet{records: map[*credential]string{}}
+	w := &wallet{recordIDs: map[*credential]string{}}
 	for _, s := range stored {
 		vc, err := parseCredential(s.Value)
 		if err != nil {
 			c.log.Warn("skipping an unreadable credential in the wallet", "record", s.RecordID, "error", err)
 			continue
 		}
-		w.records[vc] = s.RecordID
+		w.recordIDs[vc] = s.RecordID
 		switch {
-		case vc.is(roleType) && vc.Issuer == c.organization:
+		case vc.is(roleType) && vc.Issuer == c.trustAnchor:
 			w.roles = append(w.roles, role{holder: vc.Subject.ID, role: vc.Subject.Role, scope: vc.Subject.Scope, credential: vc})
 		case vc.is(provenanceType):
 			w.provenance = append(w.provenance, vc)
@@ -85,7 +80,6 @@ func (w *wallet) rolesOf(holder, repository string) []string {
 	return names
 }
 
-// pass runs every check once
 func (c *controller) pass(ctx context.Context) error {
 	if c.self == "" {
 		self, err := c.agent.publicDID(ctx)
@@ -110,9 +104,8 @@ func (c *controller) pass(ctx context.Context) error {
 	if err := c.registerRoles(ctx, w, connections); err != nil {
 		return wrap("role registration", err)
 	}
-	// the project must itself hold the custodian role from the pinned organization before it decides anything
-	if !slices.ContainsFunc(w.roles, func(r role) bool { return r.holder == c.self && r.role == custodianRole }) {
-		c.log.Info("waiting for the project's own role credential from the organization", "organization", c.organization)
+	if !w.holdsCustodianRole(c.self) {
+		c.log.Info("waiting for the project's own role credential from the organization", "organization", c.trustAnchor)
 		return nil
 	}
 	if err := c.decideOffers(ctx, w, senders); err != nil {
@@ -124,6 +117,10 @@ func (c *controller) pass(ctx context.Context) error {
 	return nil
 }
 
+func (w *wallet) holdsCustodianRole(holder string) bool {
+	return slices.ContainsFunc(w.roles, func(r role) bool { return r.holder == holder && r.role == custodianRole })
+}
+
 func wrap(what string, err error) error {
 	if errors.Is(err, errChanged) {
 		return err
@@ -131,10 +128,6 @@ func wrap(what string, err error) error {
 	return fmt.Errorf("%s: %w", what, err)
 }
 
-// --- role registration ----------------------------------------------------------------------------------------------
-
-// registerRoles asks every agent connected with a public DID, other than the organization, to present its role
-// credential, signed with its own DID, and stores the ones that check out.
 func (c *controller) registerRoles(ctx context.Context, w *wallet, connections []connection) error {
 	received, err := c.agent.presentationExchanges(ctx, "verifier", "presentation-received")
 	if err != nil {
@@ -163,7 +156,7 @@ func (c *controller) registerRoles(ctx context.Context, w *wallet, connections [
 	}
 	for _, conn := range connections {
 		sender := conn.sender()
-		if !conn.active() || sender == "" || sender == c.organization || sender == c.self || pending[conn.ID] {
+		if !conn.active() || sender == "" || sender == c.trustAnchor || sender == c.self || pending[conn.ID] {
 			continue
 		}
 		if slices.ContainsFunc(w.roles, func(r role) bool { return r.holder == sender }) {
@@ -177,7 +170,6 @@ func (c *controller) registerRoles(ctx context.Context, w *wallet, connections [
 	return nil
 }
 
-// roleRequest asks for a role credential from the organization, in a presentation signed with Ed25519Signature2018.
 // ACA-Py 1.6.2 fails with a 500 on an input descriptor without constraints.fields, so the issuer field is also what
 // makes the request answerable.
 func (c *controller) roleRequest() map[string]any {
@@ -185,19 +177,30 @@ func (c *controller) roleRequest() map[string]any {
 		"options": map[string]any{"challenge": newID(), "domain": "project-controller"},
 		"presentation_definition": map[string]any{
 			"id":     newID(),
-			"format": map[string]any{"ldp_vp": map[string]any{"proof_type": []any{proofType}}},
+			"format": map[string]any{"ldp_vp": map[string]any{"proof_type": []any{roleProofType}}},
 			"input_descriptors": []any{map[string]any{
 				"id":     "role",
 				"schema": []any{map[string]any{"uri": roleURI}},
 				"constraints": map[string]any{
 					"fields": []any{map[string]any{
 						"path":   []any{"$.issuer"},
-						"filter": map[string]any{"type": "string", "const": c.organization},
+						"filter": map[string]any{"type": "string", "const": c.trustAnchor},
 					}},
 				},
 			}},
 		},
 	}
+}
+
+type signedPresentation struct {
+	Credentials []json.RawMessage `json:"verifiableCredential"`
+	Proof       struct {
+		VerificationMethod string `json:"verificationMethod"`
+	} `json:"proof"`
+}
+
+func (p signedPresentation) signedBy(did string) bool {
+	return strings.HasPrefix(p.Proof.VerificationMethod, did+"#")
 }
 
 func (c *controller) registerRole(ctx context.Context, exchange presentationExchange, sender string) error {
@@ -211,17 +214,11 @@ func (c *controller) registerRole(ctx context.Context, exchange presentationExch
 	if verified.Verified != "true" {
 		return errors.New("the presentation does not verify")
 	}
-	var presentation struct {
-		Credentials []json.RawMessage `json:"verifiableCredential"`
-		Proof       struct {
-			VerificationMethod string `json:"verificationMethod"`
-		} `json:"proof"`
-	}
+	var presentation signedPresentation
 	if err := json.Unmarshal(verified.ByFormat.Presentation.DIF, &presentation); err != nil {
 		return fmt.Errorf("unreadable presentation: %w", err)
 	}
-	// the holder proves it controls the DID the role is granted to by signing the presentation with it
-	if !strings.HasPrefix(presentation.Proof.VerificationMethod, sender+"#") {
+	if !presentation.signedBy(sender) {
 		return fmt.Errorf("the presentation is not signed by %s", sender)
 	}
 	if len(presentation.Credentials) == 0 {
@@ -232,8 +229,8 @@ func (c *controller) registerRole(ctx context.Context, exchange presentationExch
 		if err != nil {
 			return err
 		}
-		if !vc.is(roleType) || vc.Issuer != c.organization || vc.Subject.ID != sender || vc.Subject.Role == "" || vc.Subject.Scope == "" {
-			return fmt.Errorf("not a role credential from %s for %s", c.organization, sender)
+		if !vc.is(roleType) || vc.Issuer != c.trustAnchor || vc.Subject.ID != sender || vc.Subject.Role == "" || vc.Subject.Scope == "" {
+			return fmt.Errorf("not a role credential from %s for %s", c.trustAnchor, sender)
 		}
 		if err := c.agent.storeCredential(ctx, raw); err != nil {
 			return err
@@ -243,11 +240,8 @@ func (c *controller) registerRole(ctx context.Context, exchange presentationExch
 	return nil
 }
 
-// --- provenance credentials -----------------------------------------------------------------------------------------
-
 func (c *controller) decideOffers(ctx context.Context, w *wallet, senders map[string]string) error {
-	// a credential accepted but not stored yet holds back the next one of its run: its link needs the signed version
-	busy := map[string]bool{}
+	awaitingSigned := map[string]bool{}
 	for _, state := range []string{"request-sent", "credential-received"} {
 		exchanges, err := c.agent.credentialExchanges(ctx, state)
 		if err != nil {
@@ -258,7 +252,7 @@ func (c *controller) decideOffers(ctx context.Context, w *wallet, senders map[st
 			if offered == nil {
 				continue
 			}
-			busy[offered.run()] = true
+			awaitingSigned[offered.run()] = true
 			if state == "credential-received" {
 				if err := c.agent.credentialAction(ctx, exchange.ID, "store", nil); err != nil {
 					return err
@@ -273,17 +267,13 @@ func (c *controller) decideOffers(ctx context.Context, w *wallet, senders map[st
 	if err != nil {
 		return err
 	}
-	// earlier steps first, whatever order ACA-Py lists them in: an accepted step makes its run busy, so a later step
-	// offered in the same pass waits for it instead of being rejected for a missing link
-	slices.SortStableFunc(offers, func(a, b credentialExchange) int {
-		return stepPosition(provenanceOffer(a)) - stepPosition(provenanceOffer(b))
-	})
+	sortByRunOrder(offers)
 	for _, exchange := range offers {
 		offered := provenanceOffer(exchange)
 		if offered == nil {
-			continue // not ours: role credentials are accepted by the bootstrap
+			continue
 		}
-		if busy[offered.run()] {
+		if awaitingSigned[offered.run()] {
 			continue
 		}
 		if err := c.checkOffer(w, offered, senders[exchange.ConnectionID]); err != nil {
@@ -296,14 +286,18 @@ func (c *controller) decideOffers(ctx context.Context, w *wallet, senders map[st
 		if err := c.agent.credentialAction(ctx, exchange.ID, "send-request", nil); err != nil {
 			return err
 		}
-		busy[offered.run()] = true
+		awaitingSigned[offered.run()] = true
 		c.log.Info("accepted", "type", offered.stepType(), "id", offered.ID, "issuer", offered.Issuer, "run", offered.run())
 	}
 	return nil
 }
 
-// provenanceOffer is the offered provenance credential, or nil if the exchange offers anything else
-// stepPosition is a credential's place in the run order (0 for the commit); anything else sorts last
+func sortByRunOrder(offers []credentialExchange) {
+	slices.SortStableFunc(offers, func(a, b credentialExchange) int {
+		return stepPosition(provenanceOffer(a)) - stepPosition(provenanceOffer(b))
+	})
+}
+
 func stepPosition(vc *credential) int {
 	if vc == nil {
 		return len(steps)
@@ -332,7 +326,6 @@ func provenanceOffer(exchange credentialExchange) *credential {
 	return vc
 }
 
-// checkOffer is every check an offered provenance credential must pass before the project accepts it
 func (c *controller) checkOffer(w *wallet, offered *credential, sender string) error {
 	var document any
 	if err := json.Unmarshal(offered.raw, &document); err != nil {
@@ -355,8 +348,6 @@ func (c *controller) checkOffer(w *wallet, offered *credential, sender string) e
 	}
 	return checkNext(chain, offered)
 }
-
-// --- presentations ----------------------------------------------------------------------------------------------------
 
 func (c *controller) answerRequests(ctx context.Context, w *wallet, senders map[string]string) error {
 	requests, err := c.agent.presentationExchanges(ctx, "prover", "request-received")
@@ -381,8 +372,6 @@ func (c *controller) answerRequests(ctx context.Context, w *wallet, senders map[
 	return nil
 }
 
-// presentation decides what a verifier receives and returns the send-presentation body: the disclosed provenance
-// credentials and their issuers' role credentials, signed with the project's DID
 func (c *controller) presentation(w *wallet, exchange presentationExchange, verifier string) (map[string]any, error) {
 	request := exchange.ByFormat.Request.DIF
 	if request == nil {
@@ -406,9 +395,9 @@ func (c *controller) presentation(w *wallet, exchange presentationExchange, veri
 	if err != nil {
 		return nil, err
 	}
-	records := map[string][]string{}
+	recordIDs := map[string][]string{}
 	for _, vc := range disclosed {
-		records["provenance"] = append(records["provenance"], w.records[vc])
+		recordIDs["provenance"] = append(recordIDs["provenance"], w.recordIDs[vc])
 		if !wantsRoles {
 			continue
 		}
@@ -416,15 +405,13 @@ func (c *controller) presentation(w *wallet, exchange presentationExchange, veri
 		if !ok {
 			return nil, fmt.Errorf("the role credential of %s is missing", vc.Issuer)
 		}
-		if id := w.records[issuerRole.credential]; !slices.Contains(records["roles"], id) {
-			records["roles"] = append(records["roles"], id)
+		if id := w.recordIDs[issuerRole.credential]; !slices.Contains(recordIDs["roles"], id) {
+			recordIDs["roles"] = append(recordIDs["roles"], id)
 		}
 	}
-	return map[string]any{"dif": map[string]any{"issuer_id": c.self, "record_ids": records}}, nil
+	return map[string]any{"dif": map[string]any{"issuer_id": c.self, "record_ids": recordIDs}}, nil
 }
 
-// parseRequest reads the agreed request shape: an input descriptor "provenance" whose schema URI names the requested
-// type and whose field filter names the run, and optionally a descriptor "roles" for the issuers' role credentials
 func parseRequest(definition presentationDefinition) (requested, run string, wantsRoles bool, err error) {
 	for _, descriptor := range definition.Descriptors {
 		// the project's ACA-Py 1.6.2 fails with a 500 answering such a descriptor, so it is refused here instead
@@ -460,7 +447,6 @@ func parseRequest(definition presentationDefinition) (requested, run string, wan
 	return requested, run, wantsRoles, nil
 }
 
-// newID is a random UUID (version 4), for presentation challenges and definition ids
 func newID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)

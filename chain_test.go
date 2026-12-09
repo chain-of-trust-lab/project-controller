@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// the end-to-end example of the contexts repository: 7 role credentials and one run of 9 provenance credentials
 const organization = "did:sov:SeQNS5zqxdhL6hHDCeA3ge"
 
 func load(t *testing.T, pattern string) []*credential {
@@ -44,6 +43,17 @@ func exampleRoles(t *testing.T) []role {
 	return roles
 }
 
+func roleCredential(t *testing.T, name string) *credential {
+	t.Helper()
+	for _, r := range exampleRoles(t) {
+		if r.role == name {
+			return r.credential
+		}
+	}
+	t.Fatalf("no example role credential for %s", name)
+	return nil
+}
+
 func testController(t *testing.T) *controller {
 	data, err := os.ReadFile("testdata/provenance-v1.schema.json")
 	if err != nil {
@@ -53,10 +63,9 @@ func testController(t *testing.T) *controller {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &controller{schema: schema, organization: organization, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return &controller{schema: schema, trustAnchor: organization, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
-// offer is a signed example turned back into the credential an issuer would offer: without its proof, then changed
 func offer(t *testing.T, vc *credential, change func(document map[string]any)) *credential {
 	t.Helper()
 	var document map[string]any
@@ -109,7 +118,6 @@ func TestCanonicalJSON(t *testing.T) {
 	}
 }
 
-// every example credential, offered in order, passes every check against the chain before it
 func TestTheExampleRunIsAccepted(t *testing.T) {
 	c := testController(t)
 	chain := load(t, "testdata/provenance/*.json")
@@ -128,12 +136,12 @@ func TestOffersThatAreRejected(t *testing.T) {
 	roles := exampleRoles(t)
 	build, tester := chain[1].Issuer, chain[2].Issuer
 	cases := []struct {
-		name    string
-		stored  int // how many credentials of the run the project holds
-		offered int // index of the offered example
-		sender  string
-		change  func(map[string]any)
-		reason  string
+		name         string
+		storedCount  int
+		offeredIndex int
+		sender       string
+		change       func(map[string]any)
+		reason       string
 	}{
 		{"sent by another agent", 1, 1, tester, nil, "not the agent that sent it"},
 		{"issuer without the role", 1, 1, tester, func(d map[string]any) { d["issuer"] = tester }, "no registered Builder role"},
@@ -158,8 +166,8 @@ func TestOffersThatAreRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			w := &wallet{roles: roles, provenance: chain[:tc.stored]}
-			err := c.checkOffer(w, offer(t, chain[tc.offered], tc.change), tc.sender)
+			w := &wallet{roles: roles, provenance: chain[:tc.storedCount]}
+			err := c.checkOffer(w, offer(t, chain[tc.offeredIndex], tc.change), tc.sender)
 			if err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("got %v, want an error with %q", err, tc.reason)
 			}
@@ -182,28 +190,29 @@ func TestOrderChainRefusesAFork(t *testing.T) {
 func TestDisclose(t *testing.T) {
 	chain := load(t, "testdata/provenance/*.json")
 	cases := []struct {
-		name      string
-		stored    int
-		requested string
-		roles     []string
-		want      int // credentials disclosed, or 0 for a refusal
+		name        string
+		storedCount int
+		requested   string
+		roles       []string
+		refused     bool
+		want        int
 	}{
-		{"tester gets the package build", 2, "PackageBuiltCredential", []string{"Tester"}, 1},
-		{"builder gets the commit", 1, "SourceCommittedCredential", []string{"Builder"}, 1},
-		{"builder gets the published package", 4, "PackagePublishedCredential", []string{"Builder"}, 1},
-		{"approver gets the published image", 7, "ImagePublishedCredential", []string{"ReleaseApprover"}, 1},
-		{"gate gets the approved chain", 8, provenanceType, []string{"DeployGate"}, 8},
-		{"tester may not read the commit", 1, "SourceCommittedCredential", []string{"Tester"}, 0},
-		{"publisher may not read the package build", 2, "PackageBuiltCredential", []string{"Publisher"}, 0},
-		{"a stage may not read the whole chain", 8, provenanceType, []string{"Builder"}, 0},
-		{"gate before approval", 7, provenanceType, []string{"DeployGate"}, 0},
-		{"no role", 2, "PackageBuiltCredential", nil, 0},
-		{"predecessor no longer last", 3, "PackageBuiltCredential", []string{"Tester"}, 0},
+		{"tester gets the package build", 2, "PackageBuiltCredential", []string{"Tester"}, false, 1},
+		{"builder gets the commit", 1, "SourceCommittedCredential", []string{"Builder"}, false, 1},
+		{"builder gets the published package", 4, "PackagePublishedCredential", []string{"Builder"}, false, 1},
+		{"approver gets the published image", 7, "ImagePublishedCredential", []string{"ReleaseApprover"}, false, 1},
+		{"gate gets the approved chain", 8, provenanceType, []string{"DeployGate"}, false, 8},
+		{"tester may not read the commit", 1, "SourceCommittedCredential", []string{"Tester"}, true, 0},
+		{"publisher may not read the package build", 2, "PackageBuiltCredential", []string{"Publisher"}, true, 0},
+		{"a stage may not read the whole chain", 8, provenanceType, []string{"Builder"}, true, 0},
+		{"gate before approval", 7, provenanceType, []string{"DeployGate"}, true, 0},
+		{"no role", 2, "PackageBuiltCredential", nil, true, 0},
+		{"predecessor no longer last", 3, "PackageBuiltCredential", []string{"Tester"}, true, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := disclose(chain[:tc.stored], tc.requested, tc.roles)
-			if tc.want == 0 {
+			got, err := disclose(chain[:tc.storedCount], tc.requested, tc.roles)
+			if tc.refused {
 				if err == nil {
 					t.Fatalf("disclosed %d credentials, want a refusal", len(got))
 				}
@@ -212,7 +221,7 @@ func TestDisclose(t *testing.T) {
 			if err != nil || len(got) != tc.want {
 				t.Fatalf("got %d (%v), want %d", len(got), err, tc.want)
 			}
-			if tc.want == 1 && got[0] != chain[tc.stored-1] {
+			if tc.want == 1 && got[0] != chain[tc.storedCount-1] {
 				t.Fatal("disclosed the wrong credential")
 			}
 		})

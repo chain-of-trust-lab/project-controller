@@ -6,21 +6,31 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
 
-// acapy calls the project agent's admin API
+type secret string
+
+const redacted = "[redacted]"
+
+func (secret) String() string { return redacted }
+
+func (secret) GoString() string { return redacted }
+
+func (secret) LogValue() slog.Value { return slog.StringValue(redacted) }
+
 type acapy struct {
 	baseURL string
-	apiKey  string // never log
+	apiKey  secret
 	http    *http.Client
 }
 
 func newACAPy(baseURL, apiKey string) *acapy {
-	return &acapy{baseURL: baseURL, apiKey: apiKey, http: &http.Client{Timeout: 60 * time.Second}}
+	return &acapy{baseURL: baseURL, apiKey: secret(apiKey), http: &http.Client{Timeout: 60 * time.Second}}
 }
 
 func (a *acapy) call(ctx context.Context, method, path string, body, result any) error {
@@ -36,7 +46,7 @@ func (a *acapy) call(ctx context.Context, method, path string, body, result any)
 	if err != nil {
 		return err
 	}
-	request.Header.Set("X-API-Key", a.apiKey)
+	request.Header.Set("X-API-Key", string(a.apiKey))
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -83,11 +93,8 @@ type connection struct {
 
 func (c connection) active() bool { return c.State == "active" || c.State == "completed" }
 
-// sender is the did:sov DID of the agent on the other side of a connection, or "" if it did not connect with one.
-//
 // ACA-Py sets their_public_did only on the side that requested the connection. When an agent connects to the
-// project's public DID with its own public DID, the project's record holds that DID in their_did instead. A peer DID
-// there gives "". A role is registered only from a presentation signed by this DID, see registerRole.
+// project's public DID with its own public DID, the project's record holds that DID in their_did instead.
 func (c connection) sender() string {
 	did := c.TheirPublicDID
 	if did == "" {
@@ -116,7 +123,6 @@ func (a *acapy) connection(ctx context.Context, id string) (connection, error) {
 	return result, err
 }
 
-// storedCredential is a W3C credential in the project wallet
 type storedCredential struct {
 	RecordID string          `json:"record_id"`
 	Value    json.RawMessage `json:"cred_value"`
@@ -134,7 +140,6 @@ func (a *acapy) storeCredential(ctx context.Context, vc json.RawMessage) error {
 	return a.call(ctx, "POST", "/vc/credentials/store", map[string]any{"verifiableCredential": vc}, nil)
 }
 
-// credentialExchange is an issue-credential v2 record in which the project agent is the holder
 type credentialExchange struct {
 	ID           string `json:"cred_ex_id"`
 	ConnectionID string `json:"connection_id"`
@@ -172,7 +177,6 @@ func (a *acapy) credentialAction(ctx context.Context, id, action string, body an
 	return a.call(ctx, "POST", "/issue-credential-2.0/records/"+url.PathEscape(id)+"/"+action, body, nil)
 }
 
-// presentationExchange is a present-proof v2 record, with the project agent as prover or verifier
 type presentationExchange struct {
 	ID           string `json:"pres_ex_id"`
 	ConnectionID string `json:"connection_id"`

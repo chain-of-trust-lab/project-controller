@@ -5,8 +5,7 @@ import (
 	"slices"
 )
 
-// the credentials a stage may receive: only the one its own step follows. The deploy gate receives the whole chain.
-var predecessors = map[string][]string{
+var disclosableTo = map[string][]string{
 	"Builder":         {"SourceCommittedCredential", "PackagePublishedCredential"},
 	"Tester":          {"PackageBuiltCredential", "ImageBuiltCredential"},
 	"Publisher":       {"PackageTestedCredential", "ImageTestedCredential"},
@@ -15,10 +14,6 @@ var predecessors = map[string][]string{
 
 const deployGate = "DeployGate"
 
-// disclose decides what a verifier receives when it asks for credentials of type requested in a run's chain. A stage
-// asks for its predecessor's type and gets the run's last credential if it is of that type. The deploy gate asks for
-// ProvenanceCredential and gets the whole chain once the image is approved. verifierRoles are the roles the verifier
-// holds for the run's repository.
 func disclose(chain []*credential, requested string, verifierRoles []string) ([]*credential, error) {
 	if len(chain) == 0 {
 		return nil, fmt.Errorf("the run has no credentials")
@@ -35,7 +30,7 @@ func disclose(chain []*credential, requested string, verifierRoles []string) ([]
 	}
 	allowed := false
 	for _, r := range verifierRoles {
-		allowed = allowed || slices.Contains(predecessors[r], requested)
+		allowed = allowed || slices.Contains(disclosableTo[r], requested)
 	}
 	if !allowed {
 		return nil, fmt.Errorf("the verifier's roles %v may not receive a %s", verifierRoles, requested)

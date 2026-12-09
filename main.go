@@ -1,7 +1,3 @@
-// Command project-controller is the controller of the project agent, the Release Custodian of the chain of trust. It
-// accepts a provenance credential only after checking its issuer's role, its JSON Schema and its link to the run's
-// chain, and presents a run's credentials only to the verifier whose role may see them.
-//
 // Configuration, from the environment:
 //
 //	ACAPY_ADMIN_URL        the project agent's admin API (default http://127.0.0.1:80)
@@ -36,7 +32,6 @@ const defaultSchemaURL = contextBase + "/provenance/v1.schema.json"
 
 var didPattern = regexp.MustCompile(`^did:sov:[1-9A-HJ-NP-Za-km-z]{21,22}$`)
 
-// version is set at build time (-ldflags "-X main.version=...")
 var version = "dev"
 
 func main() {
@@ -75,13 +70,12 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	c := &controller{
-		agent:        newACAPy(strings.TrimSuffix(env("ACAPY_ADMIN_URL", "http://127.0.0.1:80"), "/"), adminKey),
-		schema:       schema,
-		organization: organization,
-		log:          log,
+		agent:       newACAPy(strings.TrimSuffix(env("ACAPY_ADMIN_URL", "http://127.0.0.1:80"), "/"), adminKey),
+		schema:      schema,
+		trustAnchor: organization,
+		log:         log,
 	}
 
-	// a webhook only asks for an early pass: the pass reads everything from the agent itself
 	trigger := make(chan struct{}, 1)
 	server := &http.Server{Addr: env("LISTEN_ADDRESS", "127.0.0.1:8080"), Handler: webhooks(webhookKey, trigger), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -126,7 +120,7 @@ func webhooks(key string, trigger chan<- struct{}) http.Handler {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 		select {
 		case trigger <- struct{}{}:
-		default: // a pass is already due
+		default:
 		}
 		w.WriteHeader(http.StatusOK)
 	})
@@ -134,8 +128,6 @@ func webhooks(key string, trigger chan<- struct{}) http.Handler {
 	return mux
 }
 
-// loadSchema downloads the provenance JSON Schema, retrying until it is reachable, so the published schema stays the
-// only definition of a valid credential
 func loadSchema(ctx context.Context, url string, log *slog.Logger) (*jsonschema.Schema, error) {
 	for {
 		schema, err := fetchSchema(ctx, url)
